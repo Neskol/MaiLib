@@ -18,7 +18,7 @@ public class SimaiParser : IParser
     private static readonly char[] TouchGroup = ['A', 'B', 'C', 'D', 'E', 'F'];
 
     private Tap previousSlideStart;
-    private readonly BPMChanges bpmChanges;
+    private BPMChanges bpmChanges;
 
     /// <summary>
     ///     Constructor of simaiparser
@@ -32,9 +32,18 @@ public class SimaiParser : IParser
     public Chart ChartOfToken(string[] tokens)
         // Note: here chart will only return syntax after &inote_x= and each token is separated by ","
     {
-        List<Note>? notes = [];
-        // var bpmChanges = new BPMChanges();
-        MeasureChanges? measureChanges = new(4, 4);
+        // Resolve the complete tempo map before converting slide durations into ticks.
+        // A slide can start or finish after a BPM change that appears later in the input.
+        bpmChanges = new BPMChanges();
+        previousSlideStart = new Tap();
+        ParseTokens(tokens, collectBpmChanges: true);
+        List<Note> notes = ParseTokens(tokens, collectBpmChanges: false);
+        return new Simai(notes, bpmChanges, new MeasureChanges(4, 4));
+    }
+
+    private List<Note> ParseTokens(string[] tokens, bool collectBpmChanges)
+    {
+        List<Note> notes = [];
         // use Fraction to record current time, to avoid accuracy loss
         Fraction timeInBar = new Fraction(0, 1);
         Fraction timeStep = new Fraction(0, 1);
@@ -54,14 +63,16 @@ public class SimaiParser : IParser
                 {
                     currentToken = eachNote;
                     bool containsGraceNote = eachNote.Contains('%');
-                    Note noteCandidate = containsGraceNote
-                        ? NoteOfToken(eachNote.Replace("%", ""), bar, tick, currentBPM)
-                        : NoteOfToken(eachNote, bar, tick, currentBPM);
+                    string token = containsGraceNote ? eachNote.Replace("%", "") : eachNote;
+                    // The timing pass must not parse notes or compute their durations.
+                    Note noteCandidate = collectBpmChanges && !token.Contains(')') && !token.Contains('}')
+                        ? new Rest(bar, tick)
+                        : NoteOfToken(token, bar, tick, currentBPM);
 
                     if (noteCandidate.NoteSpecificGenre is NoteSpecificGenre.BPM)
                     {
                         currentBPM = noteCandidate.BPM;
-                        bpmChanges.Add((BPMChange)noteCandidate);
+                        if (collectBpmChanges) bpmChanges.Add((BPMChange)noteCandidate);
                     }
                     else if (noteCandidate.NoteSpecificGenre is NoteSpecificGenre.MEASURE)
                     {
@@ -106,8 +117,7 @@ public class SimaiParser : IParser
             timeInBar += timeStep;
         }
 
-        Chart result = new Simai(notes, bpmChanges, measureChanges);
-        return result;
+        return notes;
     }
 
     public Note NoteOfToken(string token, int bar, int tick, double bpm)
